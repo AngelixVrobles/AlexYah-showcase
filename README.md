@@ -69,6 +69,4 @@ El código fuente es **privado** por tratarse de software de cliente. Con gusto 
 
 ### 📬 Contacto
 
-**Angelix Vásquez** · Angelixvrobles1234@outlook.com · [LinkedIn](https://linkedin.com/in/TU-USUARIO)
-
-<!-- 👆 Actualiza el enlace de LinkedIn con tu URL real -->
+**Angelix Vásquez** · Angelixvrobles1234@outlook.com · [GitHub](https://github.com/AngelixVrobles)
