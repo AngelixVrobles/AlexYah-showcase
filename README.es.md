@@ -363,7 +363,7 @@ Ordenado por lo que arreglaría primero de verdad.
    marketing con formulario de contacto; el ATS creció encima. El alcance cambió y la decisión de
    almacenamiento no lo siguió, que es la versión honesta de esa historia.
 
-2. **Partir el monolito.** El backend es un solo `server.js` de ~1.500 líneas. Es coherente y
+2. **Partir el monolito.** El backend es un solo `server.js` de ~1.700 líneas. Es coherente y
    está ordenado, pero es un archivo haciendo ruteo, autenticación, plantillas de correo, manejo
    de archivos y planificación. Routers por dominio más una capa de servicios, y las plantillas
    de correo fuera del camino del request.

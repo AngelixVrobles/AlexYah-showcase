@@ -348,7 +348,7 @@ Ordered by what I would actually fix first.
    form; the ATS grew into it. The scope changed and the storage decision did not follow, which
    is the honest version of that story.
 
-2. **Split the monolith.** The backend is a single ~1,500-line `server.js`. It is coherent and
+2. **Split the monolith.** The backend is a single ~1,700-line `server.js`. It is coherent and
    ordered, but it is one file doing routing, auth, mail templating, file handling and
    scheduling. Routers per domain plus a service layer, with mail templates out of the request
    path entirely.
