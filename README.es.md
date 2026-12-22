@@ -1,10 +1,10 @@
 # AlexYah Transportation — Plataforma de reclutamiento de conductores y ATS
 
 Plataforma web en producción para una empresa de transporte escolar de estudiantes con
-necesidades especiales, que opera en California, Missouri, Colorado y Washington. Hace tres
-trabajos: captar conductores mediante SEO local programático, recibir su postulación con 15
-documentos de respaldo, y gestionar el proceso de contratación y el cumplimiento documental
-desde un panel privado.
+necesidades especiales, que opera en California, Missouri, Nevada, Oregon y Washington. Hace
+tres trabajos: captar conductores mediante SEO local programático, recibir su postulación con
+hasta 15 documentos de respaldo, y gestionar el proceso de contratación y el cumplimiento
+documental desde un panel privado.
 
 **En vivo:** https://www.alexyah.com · **Estado:** en producción, con mantenimiento mensual
 **Stack:** Node.js · Express 5 · frontend en JS vanilla (sin framework ni bundler) · persistencia en JSON sobre disco · SMTP
@@ -47,15 +47,15 @@ La plataforma reemplaza eso con tres piezas conectadas:
 ```mermaid
 flowchart TD
     subgraph Publico["Superficie pública (sin autenticar)"]
-        SEO["/jobs/{ciudad}-{estado}.html<br/>generadas en build desde cities.json"]
+        SEO["/jobs/{ciudad}-{estado}.html<br/>generadas desde cities.json"]
         Home["Landing"]
         Form["driver-registration.html<br/>15 campos de archivo"]
     end
 
     subgraph Ingesta["POST /upload"]
         RL["Rate limit<br/>20 req / 15 min"]
-        HP["Campo honeypot<br/>al bot se le acepta y se descarta"]
         MV["Validación multer<br/>whitelist de tipo · 10 MB/archivo · campos conocidos"]
+        HP["Campo honeypot<br/>al bot se le acepta y se descarta"]
     end
 
     subgraph Almacen["Persistencia (disco persistente)"]
@@ -63,7 +63,7 @@ flowchart TD
         JSON[("DATA_DIR/applications.json<br/>escritura atómica: tmp + rename")]
     end
 
-    subgraph Correo["SMTP — no bloqueante"]
+    subgraph Correo["SMTP — si falla, no bloquea"]
         M1["Notificación al equipo<br/>+ adjuntos"]
         M2["Confirmación al candidato"]
     end
@@ -84,11 +84,13 @@ flowchart TD
 
     Cron["POST /api/cron/expiry-digest<br/>x-cron-secret · idempotente por día"]
 
-    SEO --> Home --> Form --> RL --> HP --> MV
+    SEO --> Form
+    Home --> Form
+    Form --> RL --> MV --> HP
     MV --> Files
-    MV --> JSON
-    MV -.-> M1
-    MV -.-> M2
+    HP --> JSON
+    HP -.-> M1
+    HP -.-> M2
 
     Login --> JWT
     JWT -->|rol admin| Admin
@@ -111,10 +113,11 @@ un estado que se **deriva al leer**, nunca se almacena, y por eso no puede queda
 ```mermaid
 stateDiagram-v2
     [*] --> idle: se crea la postulación
+    [*] --> received: lo adjunta al postularse
     idle --> requested: el reclutador lo solicita
     requested --> overdue: pasan 7 días sin nada
-    requested --> received: lo sube el candidato o el reclutador
-    overdue --> received: lo sube tarde
+    requested --> received: el candidato responde, el reclutador lo sube
+    overdue --> received: llega tarde
     received --> expiring: vence dentro de 30 días
     expiring --> received: se sube el reemplazo
     received --> [*]: archivo borrado (higiene de PII)
@@ -210,14 +213,14 @@ nombres de campo conocidos, y límites de cantidad por documento aplicados en el
 ### Aislamiento del panel de administración
 
 Dos superficies sobre un mismo backend. `/admin` es el panel del dueño: contenido del sitio,
-ciudades, páginas legales, mensajes de contacto, estadísticas, log de actividad y cambio de
-contraseña. `/hiring` es el espacio de trabajo de la reclutadora: pipeline, documentos,
+ciudades, páginas legales, mensajes de contacto, estadísticas, log de actividad y generador de
+hashes de contraseña. `/hiring` es el espacio de trabajo de la reclutadora: pipeline, documentos,
 entrevistas, matriz de cumplimiento.
 
 El aislamiento se aplica a nivel de ruta, no de interfaz: los tokens con rol de reclutador son
 rechazados por toda ruta `requireAdmin`. Una reclutadora no puede leer mensajes de contacto,
-editar la política de privacidad ni cambiar la contraseña del dueño, y ocultar esos botones en
-el frontend no es lo que se lo impide.
+editar la política de privacidad ni generar el hash de una contraseña nueva, y ocultar esos
+botones en el frontend no es lo que se lo impide.
 
 `robots.txt` bloquea `/admin/` y `/hiring/`. Eso es una medida de SEO para mantener los paneles
 fuera del índice — se declara como tal y no forma parte del modelo de seguridad.
@@ -229,7 +232,8 @@ En el servidor, siempre, contra listas blancas explícitas en vez de rechazar lo
 - Las transiciones de etapa se validan contra la lista `STAGES`; una etapa desconocida es un 400,
   no una escritura.
 - Las claves de documento se validan contra las 15 conocidas antes de tocar disco o estado.
-- El formato de email se valida antes de almacenarlo y otra vez antes de enviarle algo.
+- El formato de email se valida antes de enviarle algo; el formulario de contacto y el panel además
+  rechazan una dirección mal formada antes de guardarla.
 - Validación estructural en las escrituras de contenido del admin (las ciudades deben ser un
   objeto de arreglos de strings).
 - Un campo honeypot en ambos formularios públicos; el bot que lo llena recibe una respuesta de
@@ -245,17 +249,17 @@ precisamente cómo se inyecta otra.
 
 ### Manejo de errores
 
-**Un fallo de correo nunca pierde un registro entrante.** Las postulaciones y los mensajes de
-contacto se escriben a disco antes de intentar la notificación, y el envío corre dentro de su
-propio `try`. Si el SMTP da timeout, el fallo se registra en el log y el request igual responde
-éxito. Perder un candidato porque el proveedor de correo tosió es un fallo peor que una
-notificación faltante, y la notificación es recuperable desde el panel. El contador de correos
-enviados solo incrementa cuando el envío realmente sale, así que la métrica no absorbe en
-silencio los fallos.
+**Un fallo de correo nunca pierde un registro entrante.** En los dos formularios públicos el
+envío corre dentro de su propio `try`: si el SMTP da timeout, el fallo queda en el log, la
+postulación o el mensaje se escribe a disco igual, y el request responde éxito. Perder un
+candidato porque el proveedor de correo tosió es un fallo peor que una notificación faltante, y
+la notificación es recuperable desde el panel. El contador de correos enviados solo incrementa
+cuando el envío realmente sale, así que la métrica no absorbe en silencio los fallos.
 
-**Las escrituras son atómicas.** El JSON se escribe a un archivo temporal y se renombra sobre el
-destino, así un crash a mitad de escritura no puede dejar un archivo de datos truncado: un
-`rename` es atómico en el mismo sistema de archivos, un `write` parcial no.
+**Las escrituras son atómicas.** Las postulaciones, los mensajes y el contenido del sitio se
+escriben a un archivo temporal que se renombra sobre el destino, así un crash a mitad de
+escritura no puede dejar un archivo de datos truncado: un `rename` es atómico en el mismo sistema
+de archivos, un `write` parcial no.
 
 **Un manejador de errores central de Express** convierte los errores lanzados —incluidos los de
 multer— en JSON consistente, mapeando subidas demasiado grandes a 413 en vez de un 500 genérico.
@@ -280,11 +284,12 @@ defecto del repositorio, copiando solo lo que falta, para que un disco recién m
 funcionando sin paso manual.
 
 **El SEO es parte del despliegue, no un plugin.** Las páginas por ciudad, `sitemap.xml` y
-`robots.txt` se generan desde `cities.json` con un script de build que el servidor además vuelve
-a correr periódicamente para refrescar la vigencia de las vacantes de cara a Google Empleos. El
-`datePosted` es estable por ciudad — una versión anterior lo regeneraba en cada build, lo que
-hacía cambiar el `lastmod` en cada despliegue y le enseñaba a los crawlers que las fechas no
-significaban nada.
+`robots.txt` se generan desde `cities.json` con un script que el servidor corre al arrancar, cada
+semana y cada vez que el dueño guarda la lista de ciudades: una ciudad nueva tiene su página sin
+desplegar nada, y la vigencia de las vacantes se mantiene al día de cara a Google Empleos. La
+landing saca sus estados y su número de ciudades de la misma lista. El `datePosted` es estable por
+ciudad — una versión anterior lo regeneraba en cada build, lo que hacía cambiar el `lastmod` en
+cada despliegue y le enseñaba a los crawlers que las fechas no significaban nada.
 
 **Host canónico y URLs limpias:** el dominio pelado hace 301 a `www`, y `/index.html` hace 301 a `/`.
 
@@ -363,7 +368,7 @@ Ordenado por lo que arreglaría primero de verdad.
    marketing con formulario de contacto; el ATS creció encima. El alcance cambió y la decisión de
    almacenamiento no lo siguió, que es la versión honesta de esa historia.
 
-2. **Partir el monolito.** El backend es un solo `server.js` de ~1.700 líneas. Es coherente y
+2. **Partir el monolito.** El backend es un solo `server.js` de ~1.800 líneas. Es coherente y
    está ordenado, pero es un archivo haciendo ruteo, autenticación, plantillas de correo, manejo
    de archivos y planificación. Routers por dominio más una capa de servicios, y las plantillas
    de correo fuera del camino del request.
@@ -375,7 +380,7 @@ Ordenado por lo que arreglaría primero de verdad.
 
 4. **Content-Security-Policy, y después cookies httpOnly.** El CSP está desactivado porque el
    frontend se apoya en scripts inline y recursos de CDN. Esa es una razón real, no una buena
-   razón: el arreglo es mover los handlers inline al JS empaquetado para poder activar una
+   razón: el arreglo es mover los scripts inline a archivos externos para poder activar una
    política estricta, y recién entonces mover el token de `sessionStorage` a una cookie
    `httpOnly` con protección CSRF vale su costo.
 

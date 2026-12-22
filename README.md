@@ -1,9 +1,9 @@
 # AlexYah Transportation — Driver Recruiting Platform & ATS
 
 Production web platform for a special-needs student transportation company operating in
-California, Missouri, Colorado and Washington. It does three jobs: acquire driver candidates
-through programmatic local SEO, take their application with 15 supporting documents, and run
-the hiring and document-compliance process from a private panel.
+California, Missouri, Nevada, Oregon and Washington. It does three jobs: acquire driver
+candidates through programmatic local SEO, take their application with up to 15 supporting
+documents, and run the hiring and document-compliance process from a private panel.
 
 **Live:** https://www.alexyah.com · **Status:** in production, under monthly maintenance
 **Stack:** Node.js · Express 5 · vanilla JS frontend (no framework, no bundler) · JSON-on-disk persistence · SMTP
@@ -44,15 +44,15 @@ The platform replaces that with three connected pieces:
 ```mermaid
 flowchart TD
     subgraph Public["Public surface (unauthenticated)"]
-        SEO["/jobs/{city}-{state}.html<br/>generated at build time from cities.json"]
+        SEO["/jobs/{city}-{state}.html<br/>generated from cities.json"]
         Home["Landing page"]
         Form["driver-registration.html<br/>15 file inputs"]
     end
 
     subgraph Ingest["POST /upload"]
         RL["Rate limit<br/>20 req / 15 min"]
-        HP["Honeypot field<br/>bots accepted, silently dropped"]
         MV["multer validation<br/>type whitelist · 10 MB/file · known field names"]
+        HP["Honeypot field<br/>bots accepted, silently dropped"]
     end
 
     subgraph Store["Persistence (persistent disk)"]
@@ -60,7 +60,7 @@ flowchart TD
         JSON[("DATA_DIR/applications.json<br/>atomic write: tmp + rename")]
     end
 
-    subgraph Mail["SMTP — non-blocking"]
+    subgraph Mail["SMTP — failures don't block"]
         M1["Team notification<br/>+ attachments"]
         M2["Applicant confirmation"]
     end
@@ -81,11 +81,13 @@ flowchart TD
 
     Cron["POST /api/cron/expiry-digest<br/>x-cron-secret · idempotent per day"]
 
-    SEO --> Home --> Form --> RL --> HP --> MV
+    SEO --> Form
+    Home --> Form
+    Form --> RL --> MV --> HP
     MV --> Files
-    MV --> JSON
-    MV -.-> M1
-    MV -.-> M2
+    HP --> JSON
+    HP -.-> M1
+    HP -.-> M2
 
     Login --> JWT
     JWT -->|role is admin| Admin
@@ -108,10 +110,11 @@ it has a state derived at read time, never stored, so it cannot drift out of syn
 ```mermaid
 stateDiagram-v2
     [*] --> idle: application created
+    [*] --> received: attached when applying
     idle --> requested: recruiter sends request
     requested --> overdue: 7 days, still nothing
-    requested --> received: candidate or recruiter uploads
-    overdue --> received: uploads late
+    requested --> received: candidate replies, recruiter uploads
+    overdue --> received: arrives late
     received --> expiring: expiry date within 30 days
     expiring --> received: replacement uploaded
     received --> [*]: file deleted (PII hygiene)
@@ -203,12 +206,12 @@ names only, per-document count limits enforced server-side.
 ### Admin panel isolation
 
 Two surfaces on one backend. `/admin` is the owner's panel — site content, cities, legal pages,
-contact messages, stats, activity log, password change. `/hiring` is the recruiter's workspace —
-pipeline, documents, interviews, compliance matrix.
+contact messages, stats, activity log, password-hash generator. `/hiring` is the recruiter's
+workspace — pipeline, documents, interviews, compliance matrix.
 
 Isolation is enforced at the route level, not the UI level: recruiter-role tokens are rejected
 by every `requireAdmin` route. A recruiter cannot read contact messages, edit the privacy
-policy, or change the owner's password, and hiding those buttons in the frontend is not what
+policy, or generate a new password hash, and hiding those buttons in the frontend is not what
 stops them.
 
 `robots.txt` disallows `/admin/` and `/hiring/`. That is an SEO measure to keep the panels out
@@ -220,7 +223,8 @@ Server-side, always, against explicit whitelists rather than by rejecting known-
 
 - Stage transitions validated against the `STAGES` list; an unknown stage is a 400, not a write.
 - Document keys validated against the 15 known keys before touching disk or state.
-- Email format validated before it is stored and again before anything is sent to it.
+- Email format validated before anything is sent to it; the contact form and the panel also reject
+  a malformed address before storing it.
 - Structural validation on admin content writes (cities must be an object of string arrays).
 - A honeypot field on both public forms; bots that fill it get a success response and their
   upload is discarded — a rejection teaches the bot to retry differently.
@@ -234,16 +238,16 @@ newline in a header is how you inject one.
 
 ### Error handling
 
-**A mail failure never loses an inbound record.** Applications and contact messages are written
-to disk before the notification is attempted, and the send runs inside its own `try`. If SMTP
-times out, the failure is logged and the request still succeeds. Losing a candidate because a
-mail provider hiccuped is a worse failure than a missing notification, and the notification is
-recoverable from the panel. The counter for sent email only increments on an actual send, so
-the metric doesn't quietly absorb the failures.
+**A mail failure never loses an inbound record.** On both public forms the send runs inside
+its own `try`: if SMTP times out, the failure is logged, the application or message is still
+written to disk, and the request still succeeds. Losing a candidate because a mail provider
+hiccuped is a worse failure than a missing notification, and the notification is recoverable from
+the panel. The counter for sent email only increments on an actual send, so the metric doesn't
+quietly absorb the failures.
 
-**Writes are atomic.** JSON is written to a temporary file and renamed over the target, so a
-crash mid-write cannot leave a truncated data file — a `rename` is atomic on the same
-filesystem, a partial `write` is not.
+**Writes are atomic.** Applications, messages and site content are written to a temporary file and
+renamed over the target, so a crash mid-write cannot leave a truncated data file — a `rename` is
+atomic on the same filesystem, a partial `write` is not.
 
 **A central Express error handler** converts thrown errors — including multer's — into
 consistent JSON, mapping oversized uploads to 413 rather than a generic 500.
@@ -266,10 +270,11 @@ server seeds it with the repository's default data files, copying only what is m
 fresh mount comes up working without a manual step.
 
 **SEO is part of the deployment, not a plugin.** City pages, `sitemap.xml` and `robots.txt` are
-generated from `cities.json` by a build script the server also re-runs periodically to refresh
-job posting validity dates for Google for Jobs. `datePosted` is stable per city — an earlier
-version regenerated it on every build, which churned `lastmod` on every deploy and taught
-crawlers the dates were meaningless.
+generated from `cities.json` by a script the server runs on startup, weekly, and every time the
+owner saves the city list: a new city gets its page without a deploy, and job posting validity
+dates stay fresh for Google for Jobs. The landing reads its states and city count from the same
+list. `datePosted` is stable per city — an earlier version regenerated it on every build, which
+churned `lastmod` on every deploy and taught crawlers the dates were meaningless.
 
 **Canonical host and clean URLs:** bare domain 301s to `www`, `/index.html` 301s to `/`.
 
@@ -348,7 +353,7 @@ Ordered by what I would actually fix first.
    form; the ATS grew into it. The scope changed and the storage decision did not follow, which
    is the honest version of that story.
 
-2. **Split the monolith.** The backend is a single ~1,700-line `server.js`. It is coherent and
+2. **Split the monolith.** The backend is a single ~1,800-line `server.js`. It is coherent and
    ordered, but it is one file doing routing, auth, mail templating, file handling and
    scheduling. Routers per domain plus a service layer, with mail templates out of the request
    path entirely.
@@ -360,7 +365,7 @@ Ordered by what I would actually fix first.
 
 4. **Content-Security-Policy, then httpOnly cookies.** CSP is currently disabled because the
    frontend leans on inline scripts and CDN assets. That is a real reason, not a good one — the
-   fix is moving inline handlers into the bundled JS so a strict policy can go on, after which
+   fix is moving the inline scripts into external files so a strict policy can go on, after which
    moving the token from `sessionStorage` into an `httpOnly` cookie with CSRF protection is
    worth its cost.
 
